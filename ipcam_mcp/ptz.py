@@ -69,6 +69,16 @@ class Controller:
         self.speeds = {}
         self.speed_samples = {}
         self.last_directions = {}
+        self.operator_motion_id = 0
+        self.face_motion = None
+        self.motion_sent = Event()
+        self.motion_kind = None
+
+    def operator_motion_requested(self):
+        self.operator_motion_id += 1
+        # Do not take ownership until the automatic motor pulse has stopped.
+        if self.face_motion is not None and self.task is self.face_motion:
+            self.face_motion.cancel()
 
     def forget_directions(self, host):
         for axis in AXIS_DIRECTIONS:
@@ -96,7 +106,10 @@ class Controller:
                 or (operation != "goto" and not self.state.current_frame())):
             raise ControlError("camera_unavailable", "The camera is unavailable")
         self.owner, self.host = owner, self.state.host
+        self.motion_sent.clear()
+        self.motion_kind = operation
         self.broadcast(operation)
+        self.state.view_changed()
 
     def drive(self, owner, direction):
         if direction not in DIRECTIONS:
@@ -111,6 +124,7 @@ class Controller:
             self.deadline = now + 0.5
             self.updated.set()
             return
+        self.operator_motion_requested()
         self.reserve(owner, "manual")
         self.desired = direction
         self.deadline, self.lease = now + 0.5, now + 10
@@ -144,11 +158,17 @@ class Controller:
         self.desired = None
         if acknowledged:
             self.broadcast("idle")
+            self.confirm_motion_stop(host)
         else:
             self.broadcast("stop_unconfirmed")
             if not self.closed:
                 self.recovery = asyncio.create_task(self.recover(host))
         return acknowledged
+
+    def confirm_motion_stop(self, host):
+        if self.motion_sent.is_set() and host == self.state.host:
+            self.state.motion_stopped(self.motion_kind)
+        self.motion_sent.clear()
 
     async def recover(self, host):
         while True:
@@ -158,6 +178,7 @@ class Controller:
             except READ_ERRORS:
                 continue
             self.broadcast("idle")
+            self.confirm_motion_stop(host)
             return
 
     def learn_speed(self, host, direction, before, after, duration):
@@ -221,6 +242,7 @@ class Controller:
                     before = None  # A reversal does not measure steady movement speed.
                 self.last_directions[key] = direction
                 started = loop.time()
+                self.motion_sent.set()
                 return True
             return False
 
@@ -311,7 +333,8 @@ class Controller:
         # This transport always sends stop in a finally block, even on a failed move.
         cancelled = Event()
         task = asyncio.create_task(asyncio.to_thread(
-            hank_ptz.pulse, direction, host=host, duration=duration, cancelled=cancelled.is_set))
+            hank_ptz.pulse, direction, host=host, duration=duration, cancelled=cancelled.is_set,
+            before_move=self.motion_sent.set))
         key = (host, MOTOR_AXES[direction][0])
         try:
             timing = await asyncio.shield(task)
@@ -331,6 +354,7 @@ class Controller:
                   timing["send_interval_seconds"], timing["stop_ack_seconds"], timing["stop_sends"])
 
     def start_homing(self, owner):
+        self.operator_motion_requested()
         self.reserve(owner, "homing")
         self.task = asyncio.create_task(self.homing(owner, self.host))
 
@@ -341,6 +365,7 @@ class Controller:
         def before_send():
             nonlocal sent
             sent = True
+            self.motion_sent.set()
             self.forget_directions(host)
             return True
 
@@ -434,7 +459,7 @@ class Controller:
                 return result
         raise ControlError("motion_failed", "The camera did not reach the target within three retries")
 
-    async def goto(self, pan, tilt, *, steps=False, round_to_20_degrees=True):
+    async def goto(self, pan, tilt, *, steps=False, round_to_20_degrees=True, face_guard=None):
         limits = ipcam_angles.STEP_LIMITS if steps else ipcam_angles.ANGLE_LIMITS
         target = {}
         for (axis, bounds), value in zip(limits.items(), (pan, tilt)):
@@ -456,18 +481,33 @@ class Controller:
                 target = ipcam_angles.angles_to_steps(target.get("pan_degrees"), target.get("tilt_degrees"))
             except ValueError as error:
                 raise ControlError("invalid_argument", str(error)) from None
-        operation = asyncio.create_task(self.goto_operation(target, angle_target=angle_target))
+        if face_guard is None:
+            self.operator_motion_requested()
+        operation = asyncio.create_task(self.goto_operation(target, angle_target=angle_target, face_guard=face_guard))
         try:
             return await asyncio.shield(operation)
         except asyncio.CancelledError:
-            operation.cancel()
+            if not operation.done():
+                operation.cancel()
+            if face_guard is not None:
+                await asyncio.gather(operation, return_exceptions=True)
+                if not asyncio.current_task().cancelling():
+                    raise ControlError("interrupted", "Face search movement was interrupted") from None
             # The independent job keeps ownership through its final stop.
             raise
+        finally:
+            if self.face_motion is operation:
+                self.face_motion = None
 
-    async def goto_operation(self, target, *, angle_target=None):
+    async def goto_operation(self, target, *, angle_target=None, face_guard=None):
+        if face_guard is not None and face_guard != (self.state.host, self.operator_motion_id):
+            raise ControlError("interrupted", "Another operation took priority over face search")
         self.reserve(object(), "goto")
         host = self.host
         self.task = asyncio.current_task()
+        if face_guard is not None:
+            self.face_motion = self.task
+            self.motion_kind = "face_search"
         stop_failed = False
         try:
             async with asyncio.timeout(60):

@@ -4,3 +4,4 @@ uvicorn==0.54.0
 websockets==17.4
 tinytuya==1.21.1
 numpy==2.2.4
+onnxruntime>=1.16,<2

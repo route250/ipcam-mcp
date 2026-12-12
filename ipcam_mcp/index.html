@@ -14,6 +14,25 @@
   .layout { display:grid; grid-template-columns:minmax(0, 1fr); gap:16px; align-items:start; }
   figure { margin:0; width:100%; aspect-ratio:16/9; position:relative; display:grid; place-items:center; background:#070a0c; border-radius:12px; overflow:hidden; }
   figure img { position:absolute; width:100%; height:100%; object-fit:contain; }
+  .monitor { min-width:0; --face:#52efad; --unknown:#ffd166; --person:#67cdff; }
+  #detections { position:absolute; inset:0; pointer-events:none; }
+  .region { position:absolute; border:2px solid var(--color); border-radius:3px;
+    box-shadow:0 0 0 1px #0009, inset 0 0 0 1px #0007; }
+  .tag { position:absolute; z-index:1; padding:2px 6px; border-radius:3px; color:#071518; background:var(--color);
+    box-shadow:0 1px 4px #0007; font:700 clamp(11px,1.2vw,13px)/1.4 system-ui,sans-serif;
+    font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .known { --color:var(--face); }
+  .unknown { --color:var(--unknown); }
+  .person { --color:var(--person); }
+  .legend, .legend label, .legend span { display:flex; align-items:center; gap:6px; }
+  .legend { flex-wrap:wrap; gap:4px 14px; margin-top:9px; color:var(--muted); font-size:12px; }
+  .legend label { margin-right:auto; color:var(--ink); font-size:13px; cursor:pointer; }
+  .legend input { accent-color:var(--accent); width:16px; height:16px; margin:0; }
+  .legend span::before { content:""; width:8px; height:8px; border:2px solid var(--color); border-radius:2px; }
+  @media (max-width:390px) {
+    .legend { gap:6px; font-size:11px; }
+    .legend span { gap:3px; }
+  }
   [hidden] { display:none !important; }
   #placeholder { color:var(--muted); padding:12px; }
   section { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; }
@@ -45,15 +64,25 @@
   #target-form label { display:grid; gap:4px; color:var(--muted); font-size:14px; }
   .unit-field, #goto { grid-column:1 / -1; }
   #target-form .unit-field { grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); align-items:center; gap:12px; }
-  :is(#homing, #target-form input, #target-form select, #goto, #mic-source, #mic-toggle, #tts-send) {
+  :is(#homing, #target-form input, #target-form select, #goto, #mic-source, #mic-toggle, #asr-toggle, #tts-send) {
     width:100%; min-width:0; min-height:44px; padding:8px 12px;
     color:var(--ink); background:#283238; border:1px solid #66767d; border-radius:8px; font:inherit; font-size:14px;
   }
-  :is(#homing, #goto, #mic-toggle, #tts-send) { cursor:pointer; }
+  :is(#homing, #goto, #mic-toggle, #asr-toggle, #tts-send) { cursor:pointer; }
   .mic-controls { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; }
   #mic-source-label, #mic-status { color:var(--muted); font-size:13px; }
   #mic-source-label { display:flex; align-items:center; gap:6px; }
   .mic-controls :is(#mic-source, #mic-toggle) { width:auto; min-height:30px; padding:3px 8px; font-size:13px; }
+  .asr-header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  #asr-icon { display:grid; place-items:center; width:34px; height:34px; border-radius:50%; background:#283238; color:var(--muted); }
+  #asr-icon svg { width:22px; height:22px; }
+  #asr-icon[data-state="waiting"] { background:#203832; color:var(--accent); }
+  #asr-icon[data-state="detected"] { background:#ffe095; color:#28200f; box-shadow:0 0 0 3px #8a7137; }
+  #asr-icon[data-state="error"] { background:#513032; color:#ffd4d0; }
+  #asr-status { color:var(--muted); font-size:13px; }
+  #asr-toggle { width:auto; margin-inline-start:auto; }
+  #asr-result { min-height:1.5em; margin:10px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  #asr-result:empty { display:none; }
   #tts-form { display:grid; gap:10px; margin-block-start:12px; }
   #tts-form label { display:grid; gap:6px; color:var(--muted); font-size:14px; }
   #tts-text { width:100%; min-height:76px; resize:vertical; padding:8px 12px; color:var(--ink); background:#101417; border:1px solid #66767d; border-radius:8px; font:inherit; }
@@ -61,8 +90,8 @@
   #tts-send:disabled { opacity:.5; cursor:default; }
   #homing { margin-block-start:12px; }
   #goto { color:var(--accent); background:#203832; border-color:#63897d; }
-  :is(#homing, #goto, #mic-toggle, #tts-send):enabled:hover { background:#36464a; }
-  :is(.ptz-tabs button, #homing, #target-form input, #target-form select, #goto, #mic-source, #mic-toggle, #tts-send):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  :is(#homing, #goto, #mic-toggle, #asr-toggle, #tts-send):enabled:hover { background:#36464a; }
+  :is(.ptz-tabs button, #homing, #target-form input, #target-form select, #goto, #mic-source, #mic-toggle, #asr-toggle, #tts-send):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .metrics { display:flex; flex-wrap:wrap; gap:8px 16px; margin:0; }
   .metrics > div { min-width:0; }
   .position-metric { flex:1 1 6rem; }
@@ -83,10 +112,17 @@
 <body>
 <main>
   <div class="layout">
-    <figure>
-      <span id="placeholder">映像を待機中</span>
-      <img id="video" width="640" height="360" alt="カメラのライブ映像" hidden>
-    </figure>
+    <div class="monitor">
+      <figure>
+        <span id="placeholder">映像を待機中</span>
+        <img id="video" width="640" height="360" alt="カメラのライブ映像" hidden>
+        <div id="detections" aria-label="人物の認識結果"></div>
+      </figure>
+      <div class="legend">
+        <label><input type="checkbox" id="show-detections" checked>認識枠</label>
+        <span class="known">顔・特定済み</span><span class="unknown">顔・未確定</span><span class="person">人物</span>
+      </div>
+    </div>
     <section class="camera-info" aria-label="カメラ情報">
       <dl class="metrics">
         <div class="position-metric">
@@ -151,6 +187,19 @@
         <button id="mic-toggle" type="button" disabled>再生</button>
         <span id="mic-status" role="status"></span>
       </section>
+      <section aria-labelledby="asr-title">
+        <div class="asr-header">
+          <span id="asr-icon" data-state="off" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <rect x="9" y="2.5" width="6" height="11.5" rx="3"/>
+              <path d="M6 10v1a6 6 0 0 0 12 0v-1M12 17v4M9 21h6"/>
+            </svg>
+          </span>
+          <div><h2 id="asr-title">音声認識</h2><span id="asr-status" role="status">停止中</span></div>
+          <button id="asr-toggle" type="button" aria-pressed="false" disabled>開始</button>
+        </div>
+        <p id="asr-result" aria-live="polite" aria-label="認識結果"></p>
+      </section>
       <section aria-labelledby="tts-title">
         <h2 id="tts-title">読み上げ</h2>
         <form id="tts-form">
@@ -207,6 +256,7 @@
 
   const micSource = $("mic-source"), micToggle = $("mic-toggle"), micStatus = $("mic-status");
   let micPlayer;
+  let micSourcesLoaded = false;
 
   fetch("/api/mic", {signal: AbortSignal.timeout(3000)}).then(async response => {
     if (!response.ok) return;
@@ -214,8 +264,9 @@
     micSource.options[1].disabled = !sources.includes("usb");
     micSource.value = defaultSource;
   }).catch(() => {}).finally(() => {
-    micSource.disabled = micSource.options[1].disabled;
+    micSourcesLoaded = true;
     micToggle.disabled = false;
+    refreshSpeechControls();
   });
 
   function stopMic(message = "") {
@@ -292,55 +343,141 @@
   addEventListener("pagehide", () => stopMic());
 
   const ttsForm = $("tts-form"), ttsSend = $("tts-send"), ttsStatus = $("tts-status");
-  let speechEvents;
+  const asrIcon = $("asr-icon"), asrToggle = $("asr-toggle"), asrStatus = $("asr-status"), asrResult = $("asr-result");
+  let speech;
+
+  function showAsr(state, text) {
+    asrIcon.dataset.state = state;
+    asrStatus.textContent = text;
+  }
+
+  function refreshSpeechControls() {
+    const listening = Boolean(speech?.asr && !speech.failed);
+    asrToggle.disabled = !micSourcesLoaded || Boolean(speech && !listening);
+    asrToggle.textContent = listening ? "停止" : "開始";
+    asrToggle.setAttribute("aria-pressed", String(listening));
+    micSource.disabled = !micSourcesLoaded || micSource.options[1].disabled || listening;
+    ttsSend.disabled = Boolean(speech && (!speech.token || speech.sending));
+  }
+
+  function closeSpeech(link, message = "") {
+    if (speech !== link) return;
+    link.events.close();
+    speech = undefined;
+    if (link.sending) ttsStatus.textContent = message || "読み上げが途中で終了しました";
+    refreshSpeechControls();
+  }
+
+  function finishTts(link, message) {
+    if (speech !== link || !link.sending) return;
+    link.sending = false;
+    ttsStatus.textContent = message;
+    if (!link.asr || link.failed) closeSpeech(link);
+    else refreshSpeechControls();
+  }
+
+  async function sendTts(link, text) {
+    ttsStatus.textContent = "音声を準備中";
+    try {
+      const response = await fetch("/tts", {
+        method: "POST",
+        headers: {"Content-Type": "text/plain; charset=utf-8", "X-Audio-Session": link.token},
+        body: text,
+        signal: AbortSignal.timeout(6000)
+      });
+      if (!response.ok) finishTts(link, "読み上げを開始できません");
+    } catch {
+      finishTts(link, "読み上げを開始できません");
+    }
+  }
+
+  function openSpeech(asr, text) {
+    const query = new URLSearchParams();
+    if (asr) {
+      query.set("transcribe", "1");
+      query.set("source", micSource.value);
+    }
+    const events = new EventSource("/session" + (asr ? "?" + query : ""));
+    const link = {events, asr, sending:Boolean(text), active:new Set(), lastResult:0};
+    speech = link;
+    refreshSpeechControls();
+    events.addEventListener("session", ({data}) => {
+      if (speech !== link) return;
+      link.token = JSON.parse(data).session;
+      if (asr) showAsr("waiting", "音声待ち");
+      if (text) sendTts(link, text);
+      refreshSpeechControls();
+    }, {once: true});
+    events.addEventListener("start", () => {
+      if (speech === link && link.sending) ttsStatus.textContent = "読み上げ中";
+    });
+    events.addEventListener("end", ({data}) => {
+      finishTts(link, JSON.parse(data).reason === "completed" ?
+        "読み上げが完了しました" : "読み上げが途中で終了しました");
+    });
+    if (asr) {
+      events.addEventListener("transcription_start", ({data}) => {
+        if (speech !== link || link.failed) return;
+        link.active.add(JSON.parse(data).id);
+        showAsr("detected", "発話を検出");
+      });
+      function finishUtterance(data, accepted) {
+        if (speech !== link || link.failed || !link.active.delete(data.id)) return;
+        if (accepted && data.id > link.lastResult) {
+          link.lastResult = data.id;
+          asrResult.textContent = data.text?.trim() || "（認識できた文字なし）";
+        }
+        if (!link.active.size) showAsr("waiting", "音声待ち");
+      }
+      events.addEventListener("transcription_result", ({data}) => finishUtterance(JSON.parse(data), true));
+      events.addEventListener("transcription_discarded", ({data}) => finishUtterance(JSON.parse(data), false));
+      events.addEventListener("transcription_error", () => {
+        if (speech !== link) return;
+        link.failed = true;
+        showAsr("error", "音声認識サービスに接続できません");
+        if (link.sending) refreshSpeechControls();
+        else closeSpeech(link);
+      });
+    }
+    events.onerror = () => {
+      if (speech !== link) return;
+      const message = "接続できません。別のクライアントが接続中の可能性があります";
+      if (asr) showAsr("error", message);
+      closeSpeech(link, message);
+    };
+  }
+
+  asrToggle.onclick = () => {
+    if (speech?.asr && !speech.failed) {
+      closeSpeech(speech);
+      showAsr("off", "停止中");
+    } else if (!speech) {
+      asrResult.textContent = "";
+      showAsr("off", "接続中");
+      openSpeech(true);
+    }
+  };
 
   ttsForm.onsubmit = event => {
     event.preventDefault();
-    if (speechEvents) return;
+    if (speech && (!speech.token || speech.sending)) return;
     const content = $("tts-text").value.trim();
     if (!content || new TextEncoder().encode(content).length > 8192) {
       ttsStatus.textContent = "8,192バイト以内のテキストを入力してください";
       return;
     }
-    ttsSend.disabled = true;
-    ttsStatus.textContent = "接続中";
-    const events = new EventSource("/audio");
-    speechEvents = events;
-
-    function finish(message) {
-      if (speechEvents !== events) return;
-      events.close();
-      speechEvents = undefined;
-      ttsSend.disabled = false;
-      ttsStatus.textContent = message;
+    if (speech) {
+      speech.sending = true;
+      refreshSpeechControls();
+      sendTts(speech, content);
+    } else {
+      ttsStatus.textContent = "接続中";
+      openSpeech(false, content);
     }
-
-    events.addEventListener("session", async ({data}) => {
-      try {
-        const {session} = JSON.parse(data);
-        ttsStatus.textContent = "音声を準備中";
-        const response = await fetch("/tts", {
-          method: "POST",
-          headers: {"Content-Type": "text/plain; charset=utf-8", "X-Audio-Session": session},
-          body: content
-        });
-        if (!response.ok) finish("読み上げを開始できません");
-      } catch {
-        finish("読み上げを開始できません");
-      }
-    }, {once: true});
-    events.addEventListener("start", () => {
-      if (speechEvents === events) ttsStatus.textContent = "読み上げ中";
-    });
-    events.addEventListener("end", ({data}) => {
-      finish(JSON.parse(data).reason === "completed" ? "読み上げが完了しました" : "読み上げが途中で終了しました");
-    });
-    events.onerror = () => finish("読み上げサービスに接続できません");
   };
   addEventListener("pagehide", () => {
-    speechEvents?.close();
-    speechEvents = undefined;
-    ttsSend.disabled = false;
+    if (speech) closeSpeech(speech);
+    showAsr("off", "停止中");
   });
 
   function refreshControls() {
@@ -354,6 +491,7 @@
   }
   function showMotion(state) {
     motion = state;
+    if (state !== "idle") drawDetections(null);
     $("motion").textContent = motionLabels[state];
     refreshControls();
   }
@@ -478,15 +616,52 @@
   document.addEventListener("visibilitychange", () => { if (document.hidden) release(); });
   setInterval(() => { if (direction && !document.hidden) send("drive"); }, 100);
 
+  const overlay = $("detections"), showDetections = $("show-detections");
+  let detected = null;
+  function drawDetections(data) {
+    detected = data;
+    overlay.replaceChildren();
+    if (!data || !showDetections.checked || video.hidden || motion !== "idle") return;
+    const width = overlay.clientWidth, height = overlay.clientHeight;
+    const sx = width / data.width, sy = height / data.height;
+    const labels = [];
+    function draw({box:[x,y,w,h], track_id, face_id, inherited}, kind) {
+      const left = Math.max(0,x*sx), top = Math.max(0,y*sy);
+      const right = Math.min(width,(x+w)*sx), bottom = Math.min(height,(y+h)*sy);
+      if (right <= left || bottom <= top) return;
+      const rect = document.createElement("div"), tag = document.createElement("span");
+      rect.className = "region " + kind;
+      Object.assign(rect.style, {left:left+"px", top:top+"px", width:(right-left)+"px", height:(bottom-top)+"px"});
+      tag.className = "tag " + kind;
+      const state = inherited ? (kind === "person" ? "推定" : "再照合中") : "";
+      tag.textContent = (kind === "person" ? "人物" : "顔") + " · Track " + track_id
+        + (face_id ? " · ID " + face_id : "") + (state ? " · " + state : "");
+      overlay.append(rect, tag);
+      const tw = tag.offsetWidth, th = tag.offsetHeight;
+      const tx = Math.max(0, Math.min(left,(left+right-tw)/2,width-tw));
+      const options = [top-th, bottom, top, bottom-th].filter(t => t >= 0 && t+th <= height);
+      const ty = options.find(t => !labels.some(l => tx < l.right && tx+tw > l.left && t < l.bottom && t+th > l.top))
+        ?? options[0] ?? 0;
+      labels.push({left:tx, top:ty, right:tx+tw, bottom:ty+th});
+      Object.assign(tag.style, {left:tx+"px", top:ty+"px"});
+    }
+    for (const person of data.persons) draw(person, "person");
+    for (const face of data.faces) draw(face, face.face_id && !face.inherited ? "known" : "unknown");
+  }
+  showDetections.onchange = () => drawDetections(null);
+  new ResizeObserver(() => drawDetections(detected)).observe(overlay);
+  document.addEventListener("visibilitychange", () => drawDetections(null));
+
   function showFeed(ready) {
     if (ready && !video.hasAttribute("src")) video.src = "/api/stream.mjpg";
     if (!ready) {
+      drawDetections(null);
       video.removeAttribute("src");
       video.hidden = true;
       placeholder.hidden = false;
     }
   }
-  video.onload = () => { video.hidden = false; placeholder.hidden = true; };
+  video.onload = () => { video.hidden = false; placeholder.hidden = true; drawDetections(detected); };
   video.onerror = () => showFeed(false);
 
   function showNumber(id, value, unit) {
@@ -514,13 +689,15 @@
   }
   async function poll() {
     try {
-      const response = await fetch("/api/status", {signal:AbortSignal.timeout(2000)});
+      const path = showDetections.checked && !document.hidden ? "/api/status?detections=1" : "/api/status";
+      const response = await fetch(path, {signal:AbortSignal.timeout(2000)});
       if (!response.ok) throw Error();
       const status = await response.json();
       showConnection(cameraLabels[status.state], status.camera);
       cameraReady = status.frame !== null;
       showFeed(cameraReady);
       showMotion(status.ptz_state);
+      drawDetections(cameraReady && !document.hidden ? status.detections : null);
       showMetrics(status);
     } catch {
       cameraReady = false;
@@ -529,7 +706,7 @@
       showMetrics();
     } finally {
       refreshControls();
-      setTimeout(poll, 1000);
+      setTimeout(poll, showDetections.checked && !document.hidden ? 500 : 1000);
     }
   }
   openControl();

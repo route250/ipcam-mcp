@@ -41,8 +41,8 @@ class MicrophoneTest(unittest.IsolatedAsyncioTestCase):
         decoder = Mock(drain=AsyncMock())
         publish = Mock()
 
-        def feed(command, prefix, sequence, payload):
-            body = prefix + struct.pack(">IIII", sequence, len(payload), 0, 0) + payload
+        def feed(command, prefix, sequence, payload, timestamp_ms=0):
+            body = prefix + struct.pack(">IIII", sequence, len(payload), timestamp_ms, 0) + payload
             reader.feed_data(b"INF" + bytes((command,)) + b"\0\x01\0\x01"
                              + struct.pack(">I", len(body)) + body)
 
@@ -51,7 +51,12 @@ class MicrophoneTest(unittest.IsolatedAsyncioTestCase):
         feed(4, bytes.fromhex("d30201001f400010"), 2, b"\xff" * 320)
         feed(4, bytes.fromhex("d30201011f400010"), 3, b"\xff" * 320)
         feed(4, bytes.fromhex("d30201013e800010"), 4, b"\xff" * 320)
-        feed(4, bytes.fromhex("d302010100000010"), 5, b"\xff" * 320)
+        unknown_rate = bytes.fromhex("d302010100000010")
+        for sequence, timestamp_ms in enumerate((0, 21, 61, 105, 141, 181, 221), 5):
+            feed(4, unknown_rate, sequence, b"\xff" * 320, timestamp_ms)
+        feed(4, bytes.fromhex("d302010155f00010"), 12, b"\xff" * 320)
+        for sequence, timestamp_ms in enumerate((250, 268, 292, 313, 334, 353), 13):
+            feed(4, unknown_rate, sequence, b"\xff" * 320, timestamp_ms)
         reader.feed_eof()
         with self.assertRaises(asyncio.IncompleteReadError):
             await camera.feed_media(reader, decoder, publish)
@@ -59,6 +64,9 @@ class MicrophoneTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args for call in publish.call_args_list], [
             (bytes.fromhex("00000003"), b"\xff" * 320, 8000),
             (bytes.fromhex("00000004"), b"\xff" * 320, 16000),
+            (bytes.fromhex("0000000a"), b"\xff" * 320, 8000),
+            (bytes.fromhex("0000000b"), b"\xff" * 320, 8000),
+            (bytes.fromhex("00000012"), b"\xff" * 320, 16000),
         ])
 
     async def test_slow_subscriber_keeps_the_latest_five_frames(self):

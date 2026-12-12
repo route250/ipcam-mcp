@@ -200,7 +200,7 @@ def _wait_until(deadline, cancelled):
 
 
 def pulse(direction, *, host='192.168.0.123', port=90, timeout=1.0,
-          duration=0.1, cancelled=lambda: False):
+          duration=0.1, cancelled=lambda: False, before_move=lambda: None):
     """Prepare the stop connection up to one second before sending H."""
     _validate(host, port, timeout)
     if direction not in ('U', 'D', 'L', 'R') or not math.isfinite(duration) or not 0 < duration <= 10:
@@ -223,6 +223,7 @@ def pulse(direction, *, host='192.168.0.123', port=90, timeout=1.0,
             move_sent_at = time.monotonic()
             deadline = move_sent_at + duration
             try:
+                before_move()
                 move_sock.sendall(_packet(direction, 1))
                 if stop_sock is None:
                     _wait_until(deadline - STOP_SETUP_LEAD_SECONDS, cancelled)

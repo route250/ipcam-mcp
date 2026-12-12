@@ -1,0 +1,22 @@
+# Copy this file to ipcam.conf on the SD card. Values after "=" are literal.
+
+# TELNET_PASSWORD=your-password
+
+# Optional audio sample rate in Hz, shared by the microphone and speaker (8000 or 16000).
+# AUDIO_SAMPLE_RATE=8000
+
+# Optional camera microphone input volume (0 to 9, default 5).
+# AUDIO_INPUT_VOLUME=5
+
+# WIFI_SSID=Home Wi-Fi
+# WIFI_PASSPHRASE=your-home-passphrase
+# WIFI_SSID=Office Wi-Fi
+# WIFI_PASSPHRASE=your-office-passphrase
+
+# Optional. With no probe addresses, Wi-Fi setup succeeds after obtaining a DHCP address.
+# If set, at least one address must answer ping on each configured Wi-Fi.
+# LAN_PROBE_IP=192.168.1.1
+# LAN_PROBE_IP=192.168.2.1
+
+# Optional. All configured Wi-Fi networks must use this prefix if set.
+# LAN_CIDR=192.168.1.0/24

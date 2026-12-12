@@ -1,7 +1,9 @@
 """LAN transport for the previously verified camera commands."""
 
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager
+from statistics import median
 import struct
 import time
 
@@ -102,11 +104,17 @@ async def speaker(host):
     async with login(host) as (reader, writer):
         try:
             writer.write(SPEAKER_START)
-            command, body = await read_frame(reader)
+            try:
+                command, body = await read_frame(reader)
+            except (OSError, EOFError, CameraError) as error:
+                raise CameraError(f"speaker start reply failed: {type(error).__name__}: {error}") from error
             if (command != 8 or len(body) != 24 or body[1:3] != b"\x02\x01"
                     or body[20:22] != b"\x00\x00"):
-                raise CameraError("speaker start rejected")
-            yield writer
+                raise CameraError(
+                    f"speaker start rejected: command={command} body_bytes={len(body)} "
+                    f"media_bytes={body[1:3].hex() or '-'} status_bytes={body[20:22].hex() or '-'}"
+                )
+            yield reader, writer
         except asyncio.CancelledError:
             writer.transport.abort()
             raise
@@ -118,14 +126,19 @@ async def speaker(host):
             except (TimeoutError, asyncio.CancelledError):
                 writer.transport.abort()
                 raise
+            except OSError:
+                # The read or write path reports the original transport failure.
+                pass
 
 
-async def send_speaker_frame(writer, payload, sequence, *, sample_rate=8000):
+async def send_speaker_frame(writer, payload, sequence, *, sample_rate=8000, on_write=None):
     interval_ms = SPEAKER_FRAME_SAMPLES * 1000 // sample_rate
     metadata = bytes.fromhex("d3020100") + struct.pack(
         ">HHIIII", sample_rate, 16, sequence, len(payload), (sequence - 1) * interval_ms, 0)
     header = bytes.fromhex("494e460400010001") + struct.pack(">I", len(metadata) + len(payload))
     writer.write(header + metadata + payload)
+    if on_write is not None:
+        on_write()
     async with asyncio.timeout(TIMEOUT):
         await writer.drain()
 
@@ -162,6 +175,9 @@ def media_payload(command, body):
 
 
 async def feed_media(reader, destination, publish_audio):
+    inferred_rate = None
+    previous_audio = None
+    intervals_ms = deque(maxlen=5)
     while True:
         command, body = await read_frame(reader, 5)
         payload = media_payload(command, body)
@@ -171,6 +187,29 @@ async def feed_media(reader, destination, publish_audio):
         elif (len(payload) == MIC_FRAME_BYTES and body[:4] == MIC_FRAME_FORMAT
               and body[6:8] == b"\x00\x10" and body[20:24] == b"\0" * 4):
             sample_rate = int.from_bytes(body[4:6], "big")
+            if sample_rate != 0:
+                inferred_rate = previous_audio = None
+                intervals_ms.clear()
+            else:
+                # Some firmware leaves the rate blank. A 320-sample frame
+                # spans 40 ms at 8 kHz and 20 ms at 16 kHz.
+                if inferred_rate is None:
+                    sequence = int.from_bytes(body[8:12], "big")
+                    timestamp_ms = int.from_bytes(body[16:20], "big")
+                    if previous_audio is not None:
+                        previous_sequence, previous_timestamp_ms = previous_audio
+                        if ((sequence - previous_sequence) & 0xFFFFFFFF) == 1:
+                            intervals_ms.append((timestamp_ms - previous_timestamp_ms) & 0xFFFFFFFF)
+                        else:
+                            intervals_ms.clear()
+                    previous_audio = sequence, timestamp_ms
+                    if len(intervals_ms) == intervals_ms.maxlen:
+                        interval_ms = median(intervals_ms)
+                        if 32 <= interval_ms <= 48:
+                            inferred_rate = 8000
+                        elif 16 <= interval_ms <= 24:
+                            inferred_rate = 16000
+                sample_rate = inferred_rate
             if sample_rate in MIC_SAMPLE_RATES:
                 publish_audio(body[8:12], payload, sample_rate)
 

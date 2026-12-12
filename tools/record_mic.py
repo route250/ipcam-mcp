@@ -7,7 +7,7 @@ import math
 import os
 from pathlib import Path
 import sys
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 import wave
 
 from websockets.exceptions import WebSocketException
@@ -21,14 +21,41 @@ MAX_MESSAGE_BYTES = SEQUENCE_BYTES + 640 * SAMPLE_BYTES
 MAX_WAV_SAMPLES = (2**32 - 1 - 36) // SAMPLE_BYTES
 
 
-def record(server, path, seconds, *, denoise=False):
+def microphone_endpoint(server, *, source=None, denoise=False):
     url = urlsplit(server)
     if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
             or url.path not in {"", "/"} or url.query or url.fragment):
         raise ValueError("--server must be a base URL such as http://127.0.0.1:9928")
     scheme = "wss" if url.scheme == "https" else "ws"
-    uri = urlunsplit((scheme, url.netloc, "/mic", "metadata=1&denoise=1" if denoise else "metadata=1", ""))
-    origin = f"{url.scheme}://{url.netloc}"
+    query = {"metadata": "1"}
+    if source is not None:
+        query["source"] = source
+    if denoise:
+        query["denoise"] = "1"
+    uri = urlunsplit((scheme, url.netloc, "/mic", urlencode(query), ""))
+    return uri, f"{url.scheme}://{url.netloc}"
+
+
+def microphone_format(message):
+    metadata = json.loads(message)
+    if (not isinstance(metadata, dict) or metadata.get("type") != "format"
+            or metadata.get("sample_rate") not in SAMPLE_RATES):
+        raise ValueError("Invalid microphone format")
+    sample_rate = int(metadata["sample_rate"])
+    frame_samples = metadata.get("frame_samples", SOURCE_FRAME_SAMPLES)
+    if type(frame_samples) is not int or frame_samples not in (SOURCE_FRAME_SAMPLES, sample_rate * 40 // 1000):
+        raise ValueError("Invalid microphone frame sample count")
+    return sample_rate, frame_samples
+
+
+def decode_microphone_frame(message, frame_samples):
+    if not isinstance(message, bytes) or len(message) != SEQUENCE_BYTES + frame_samples * SAMPLE_BYTES:
+        raise ValueError("Invalid microphone frame")
+    return int.from_bytes(message[:SEQUENCE_BYTES], "big"), message[SEQUENCE_BYTES:]
+
+
+def record(server, path, seconds, *, denoise=False):
+    uri, origin = microphone_endpoint(server, denoise=denoise)
     discontinuities = 0
     previous = None
     with connect(uri, origin=origin, compression=None, proxy=None, max_size=MAX_MESSAGE_BYTES) as socket:
@@ -36,16 +63,8 @@ def record(server, path, seconds, *, denoise=False):
         sample_rate = 8000  # Servers preceding metadata=1 send the first PCM frame immediately.
         frame_samples = SOURCE_FRAME_SAMPLES
         if isinstance(message, str):
-            metadata = json.loads(message)
-            if (not isinstance(metadata, dict) or metadata.get("type") != "format"
-                    or metadata.get("sample_rate") not in SAMPLE_RATES):
-                raise ValueError("Invalid microphone format")
-            sample_rate = int(metadata["sample_rate"])
-            frame_samples = metadata.get("frame_samples", SOURCE_FRAME_SAMPLES)
-            if type(frame_samples) is not int or frame_samples not in (SOURCE_FRAME_SAMPLES, sample_rate * 40 // 1000):
-                raise ValueError("Invalid microphone frame sample count")
+            sample_rate, frame_samples = microphone_format(message)
             message = socket.recv(timeout=5)
-        message_bytes = SEQUENCE_BYTES + frame_samples * SAMPLE_BYTES
         sequence_step = frame_samples // SOURCE_FRAME_SAMPLES
         if not math.isfinite(seconds) or not 1 / sample_rate <= seconds <= MAX_WAV_SAMPLES / sample_rate:
             raise ValueError("Duration is outside the range of a PCM WAV file")
@@ -55,13 +74,11 @@ def record(server, path, seconds, *, denoise=False):
             output.setparams((1, SAMPLE_BYTES, sample_rate, 0, "NONE", ""))
             remaining = samples
             while remaining:
-                if not isinstance(message, bytes) or len(message) != message_bytes:
-                    raise ValueError("Invalid microphone frame")
-                sequence = int.from_bytes(message[:SEQUENCE_BYTES], "big")
+                sequence, pcm = decode_microphone_frame(message, frame_samples)
                 if previous is not None and sequence != (previous + sequence_step) & 0xFFFFFFFF:
                     discontinuities += 1
                 previous = sequence
-                pcm = message[SEQUENCE_BYTES:SEQUENCE_BYTES + remaining * SAMPLE_BYTES]
+                pcm = pcm[:remaining * SAMPLE_BYTES]
                 output.writeframesraw(pcm)
                 remaining -= len(pcm) // SAMPLE_BYTES
                 if remaining:

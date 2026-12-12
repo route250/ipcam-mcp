@@ -1,0 +1,2 @@
+# Optional: used by /session?motion=1 and /session?transcribe=1&face_search=1.
+opencv-python-headless==5.1.0.95

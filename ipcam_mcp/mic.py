@@ -1,7 +1,7 @@
 """Capture and fan out microphone audio to read-only WebSocket subscribers."""
 
 import asyncio
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import logging
 
 from starlette.websockets import WebSocketDisconnect
@@ -10,6 +10,7 @@ from .audio_codec import decode_mulaw
 from .noise_reduction import Denoiser
 
 QUEUE_FRAMES = 5
+TRANSCRIPTION_QUEUE_FRAMES = 250
 USB_SAMPLE_RATE = 8000
 PCM_FRAME_BYTES = 320 * 2
 SEQUENCE_BYTES = 4
@@ -38,6 +39,16 @@ class Microphone:
         self.noise_profile = None
         self.filter_input = None
         self.filter_task = None
+
+    @contextmanager
+    def pcm_queue(self):
+        """Subscribe to native PCM frames, including the source reset sentinel."""
+        queue = asyncio.Queue(maxsize=TRANSCRIPTION_QUEUE_FRAMES)
+        self.subscribers.add(queue)
+        try:
+            yield queue
+        finally:
+            self.subscribers.discard(queue)
 
     def publish(self, sequence, payload, sample_rate):
         self.sample_rate = sample_rate

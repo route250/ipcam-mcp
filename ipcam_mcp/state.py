@@ -12,15 +12,23 @@ from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 import time
+from urllib.parse import urlsplit
 
 from tinytuya.core import decrypt_udp
 from tools import camera_info, hank_environment, hank_ptz, ipcam_angles
 from . import camera
+from .audio_sender import DEFAULT_L_RUN_MS, DEFAULT_L_START_MS
 from .mic import Microphone
 
 LOG = logging.getLogger(__name__)
 PRIVATE_NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 RETRY_DELAYS = (1, 2, 4, 8, 16, 30)
+POST_MOVE_WAIT = 0.5
+FACE_FRAME_GAP = 0.08
+DEFAULT_FACE_SAMPLE_MIN_DISTANCE = 0.10
+DEFAULT_FACE_MATCH_MAX_DISTANCE = 0.50
+DEFAULT_HORIZONTAL_FOV = 77.0
+DEFAULT_VERTICAL_FOV = 20.0
 READ_ERRORS = (OSError, ValueError, camera.CameraError, camera_info.CameraInfoError,
                hank_environment.EnvironmentReadError, ipcam_angles.PTZError, EOFError)
 
@@ -53,6 +61,16 @@ class Settings:
     mic_source: str = "camera"
     usb_mic_device: str | None = None
     disable_detection_regions: bool = False
+    asr_url: str | None = None
+    speaker_l_start_ms: int = DEFAULT_L_START_MS
+    speaker_l_run_ms: int = DEFAULT_L_RUN_MS
+    motion_interval_seconds: float = 0.5
+    motion_pixel_delta: int = 24
+    motion_changed_fraction: float = 0.03
+    face_sample_min_distance: float = DEFAULT_FACE_SAMPLE_MIN_DISTANCE
+    face_match_max_distance: float = DEFAULT_FACE_MATCH_MAX_DISTANCE
+    horizontal_fov_degrees: float = DEFAULT_HORIZONTAL_FOV
+    vertical_fov_degrees: float = DEFAULT_VERTICAL_FOV
 
     def accepts(self, host):
         try:
@@ -66,7 +84,9 @@ class Settings:
     def load(cls, path):
         data = json.loads(path.read_text())
         keys = {"lan_cidr", "camera_host", "device_id", "calibration_path", "mic_source", "usb_mic_device",
-                "disable_detection_regions"}
+                "disable_detection_regions", "asr_url", "speaker_l_start_ms", "speaker_l_run_ms",
+                "motion_interval_seconds", "motion_pixel_delta", "motion_changed_fraction",
+                "face_sample_min_distance", "face_match_max_distance", "horizontal_fov_degrees", "vertical_fov_degrees"}
         if not isinstance(data, dict) or set(data) - keys:
             raise ValueError("invalid configuration keys")
         lan = IPv4Network(data["lan_cidr"])
@@ -87,10 +107,49 @@ class Settings:
         disable_detection_regions = data.get("disable_detection_regions", False)
         if not isinstance(disable_detection_regions, bool):
             raise ValueError("disable_detection_regions must be a boolean")
+        asr_url = data.get("asr_url")
+        if asr_url is not None:
+            if not isinstance(asr_url, str) or any(char.isspace() for char in asr_url):
+                raise ValueError("asr_url must be a WebSocket URL")
+            endpoint = urlsplit(asr_url)
+            if (endpoint.scheme not in ("ws", "wss") or not endpoint.hostname or not endpoint.path
+                    or endpoint.username is not None or "?" in asr_url or "#" in asr_url):
+                raise ValueError("asr_url must include a WebSocket endpoint path without credentials, query or fragment")
+        l_start = data.get("speaker_l_start_ms", DEFAULT_L_START_MS)
+        l_run = data.get("speaker_l_run_ms", DEFAULT_L_RUN_MS)
+        for key, value, upper in (("speaker_l_start_ms", l_start, 2000), ("speaker_l_run_ms", l_run, 239)):
+            if type(value) is not int or not 0 <= value <= upper:
+                raise ValueError(f"{key} must be an integer in 0..{upper}")
+        interval = data.get("motion_interval_seconds", 0.5)
+        pixel_delta = data.get("motion_pixel_delta", 24)
+        changed_fraction = data.get("motion_changed_fraction", 0.03)
+        face_sample_min_distance = data.get("face_sample_min_distance", DEFAULT_FACE_SAMPLE_MIN_DISTANCE)
+        face_match_max_distance = data.get("face_match_max_distance", DEFAULT_FACE_MATCH_MAX_DISTANCE)
+        if type(interval) not in (int, float) or not 0.5 <= interval <= 60:
+            raise ValueError("motion_interval_seconds must be in 0.5..60")
+        if type(pixel_delta) is not int or not 1 <= pixel_delta <= 255:
+            raise ValueError("motion_pixel_delta must be an integer in 1..255")
+        if type(changed_fraction) not in (int, float) or not 0 < changed_fraction <= 1:
+            raise ValueError("motion_changed_fraction must be in (0, 1]")
+        if type(face_sample_min_distance) not in (int, float) or not 0 < face_sample_min_distance <= 2:
+            raise ValueError("face_sample_min_distance must be in (0, 2]")
+        if (type(face_match_max_distance) not in (int, float)
+                or not face_sample_min_distance < face_match_max_distance <= 2):
+            raise ValueError("face_match_max_distance must be greater than face_sample_min_distance and <= 2")
+        horizontal = data.get("horizontal_fov_degrees", DEFAULT_HORIZONTAL_FOV)
+        vertical = data.get("vertical_fov_degrees", DEFAULT_VERTICAL_FOV)
+        for key, angle in (("horizontal_fov_degrees", horizontal), ("vertical_fov_degrees", vertical)):
+            if type(angle) not in (int, float) or not 0 < angle < 180:
+                raise ValueError(f"{key} must be in (0, 180)")
         # Accept the old calibration_path key when loading existing setups.
         result = cls(lan, host, device_id, path.with_name("ipcam-server-state.json"),
                      mic_source=mic_source, usb_mic_device=usb_mic_device,
-                     disable_detection_regions=disable_detection_regions)
+                     disable_detection_regions=disable_detection_regions, asr_url=asr_url,
+                     speaker_l_start_ms=l_start, speaker_l_run_ms=l_run,
+                     motion_interval_seconds=interval, motion_pixel_delta=pixel_delta,
+                     motion_changed_fraction=changed_fraction, face_sample_min_distance=face_sample_min_distance,
+                     face_match_max_distance=face_match_max_distance,
+                     horizontal_fov_degrees=horizontal, vertical_fov_degrees=vertical)
         if host is not None and (not isinstance(host, str) or not result.accepts(host)):
             raise ValueError("camera_host must be a unicast IPv4 address within lan_cidr")
         if not host and not device_id:
@@ -136,6 +195,7 @@ class Frame:
     received: float
     jpeg: bytes
     status: dict
+    view_id: int = 0
 
 
 class CameraState:
@@ -150,6 +210,12 @@ class CameraState:
         self.frame_changed = asyncio.Event()
         self.microphone = Microphone()
         self.ptz_state = "idle"
+        self.view_id = 0
+        self.video_id = 0
+        self.settled_at = 0.
+        self.settled_motion = None
+        self.settled_frames = []
+        self.stopped_views = deque(maxlen=4)
         self.position_lock = asyncio.Lock()
         self.position_recovery_attempted = set()
 
@@ -189,16 +255,36 @@ class CameraState:
         self.frame_changed.set()
         self.frame_changed = asyncio.Event()
 
+    def view_changed(self):
+        self.view_id += 1
+        self.settled_at = 0.
+        self.settled_motion = None
+        self.settled_frames.clear()
+        self._notify_frame()
+
+    def motion_stopped(self, kind):
+        self.settled_at = time.monotonic() + POST_MOVE_WAIT
+        self.settled_motion = kind
+        self._notify_frame()
+
     def publish(self, jpeg):
         self.frame_id += 1
         now, utc = time.monotonic(), utc_now()
         metadata = dict(id=self.frame_id, received_at_utc=utc, width=640, height=360)
-        self.frame = Frame(now, jpeg, self.status(now, utc, metadata))
+        self.frame = Frame(now, jpeg, self.status(now, utc, metadata), self.view_id)
+        if self.settled_motion and self.ptz_state == "idle" and now >= self.settled_at:
+            if not self.settled_frames:
+                self.settled_frames.append(self.frame)
+                self.stopped_views.append((self.settled_motion, self.frame))
+            elif len(self.settled_frames) == 1 and now >= self.settled_frames[0].received + FACE_FRAME_GAP:
+                self.settled_frames.append(self.frame)
         self._notify_frame()
 
     def clear_frame(self):
         self.frame = None
-        self._notify_frame()
+        self.stopped_views.clear()
+        self.video_id += 1
+        self.view_changed()
 
     async def read_steps(self, host):
         async with self.position_lock:

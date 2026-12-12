@@ -1,5 +1,15 @@
 {
   "lan_cidr": "192.168.1.0/24",
   "camera_host": "192.168.1.123",
-  "disable_detection_regions": false
+  "disable_detection_regions": false,
+  "speaker_l_start_ms": 180,
+  "speaker_l_run_ms": 200,
+  "asr_url": "ws://127.0.0.1:9931/v1/realtime",
+  "motion_interval_seconds": 0.5,
+  "motion_pixel_delta": 24,
+  "motion_changed_fraction": 0.03,
+  "face_sample_min_distance": 0.10,
+  "face_match_max_distance": 0.50,
+  "horizontal_fov_degrees": 77.0,
+  "vertical_fov_degrees": 20.0
 }

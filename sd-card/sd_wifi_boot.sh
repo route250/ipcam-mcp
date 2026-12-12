@@ -5,7 +5,8 @@ set -u
 BB=/bin/busybox
 SD=/mnt/flash/mmc
 WORK=/tmp/ipcam-sd-wifi
-CONF="$SD/wpa_supplicant.conf"
+CONFIG="$WORK/config"
+CONF="$CONFIG/wpa_supplicant.conf"
 TARGET=/tmp/wpa_supplicant.conf
 WIFI=/mnt/flash/Server/resource/wifi
 
@@ -36,6 +37,7 @@ has_default_route() {
 
 # Validate the list before passing its addresses to ping.
 read_probes() {
+    [ -e "$1" ] || return 0
     "$BB" awk '
         function ipv4(s, a, i) {
             if (split(s,a,".")!=4) return 0
@@ -53,7 +55,7 @@ read_probes() {
 
 # If configured, require the DHCP address and mask to match the LAN prefix.
 matches_lan() {
-    [ -f "$SD/lan-cidr" ] || return 0
+    [ -f "$CONFIG/lan-cidr" ] || return 0
     "$BB" awk -v ip="$1" -v mask="$2" '
         function ipv4(s, a, i, n) {
             if (split(s,a,".")!=4) return -1
@@ -74,10 +76,11 @@ matches_lan() {
             match_ok=1
         }
         END {if (!match_ok || NR!=1) exit 1}
-    ' "$SD/lan-cidr"
+    ' "$CONFIG/lan-cidr"
 }
 
 probe_lan() {
+    [ -n "$probe_ips" ] || return 0
     for probe_ip in $probe_ips; do
         [ ! -f "$WORK/reverting" ] || return 1
         if "$BB" ping -I wlan0 -c 1 -W 1 "$probe_ip" >/dev/null 2>&1; then
@@ -88,14 +91,13 @@ probe_lan() {
 }
 
 check_sd() {
-    config_sd=${1:-$SD}
-    read_probes "$config_sd/lan-probe-ip" >/dev/null &&
-        [ -s "$config_sd/wpa_supplicant.conf" ] &&
+    config_dir=$1
+    read_probes "$config_dir/lan-probe-ip" >/dev/null &&
+        [ -s "$config_dir/wpa_supplicant.conf" ] &&
         "$BB" awk '
             {sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "")}
             /^($|#)/ {next}
             !in_network && $0=="ctrl_interface=/tmp/ipcam-sd-wifi" {ctrl++; next}
-            !in_network && /^country=[A-Z][A-Z]$/ {next}
             !in_network && $0=="network={" {
                 in_network=1; ssid=psk=wpa_psk=0; next
             }
@@ -104,11 +106,7 @@ check_sd() {
                 if (length(value)<2 || length(value)>64 || length(value)%2 || seen[value]++) exit 1
                 ssid++; next
             }
-            in_network && /^psk=[[:xdigit:]]+$/ {
-                if (length($0)!=68) exit 1
-                psk++; next
-            }
-            in_network && /^scan_ssid=[01]$/ {next}
+            in_network && /^psk="[ -~]{8,63}"$/ {psk++; next}
             in_network && $0=="key_mgmt=WPA-PSK" {wpa_psk++; next}
             in_network && $0=="}" {
                 if (ssid!=1 || psk!=1 || wpa_psk!=1) exit 1
@@ -116,7 +114,7 @@ check_sd() {
             }
             {exit 1}
             END {if (ctrl!=1 || networks<1 || in_network) exit 1}
-        ' "$config_sd/wpa_supplicant.conf"
+        ' "$config_dir/wpa_supplicant.conf"
 }
 
 ap_ready() {
@@ -245,7 +243,11 @@ switch() {
     fi
     [ ! -f "$WORK/reverting" ] || return 1
     : > "$WORK/commit"
-    echo 'Station connected and verified'
+    if [ -n "$probe_ips" ]; then
+        echo 'Station connected and verified'
+    else
+        echo 'Station connected; LAN probes are disabled'
+    fi
 }
 
 boot() {
@@ -266,8 +268,8 @@ boot() {
     done
     IFS=' ' read -r ready_uptime _ < /proc/uptime
     echo "Vendor network ready at ${ready_uptime}s uptime"
-    check_sd || { echo 'Invalid SD Wi-Fi configuration'; return 1; }
-    probe_ips=$(read_probes "$SD/lan-probe-ip") || return 1
+    check_sd "$CONFIG" || { echo 'Invalid SD Wi-Fi configuration'; return 1; }
+    probe_ips=$(read_probes "$CONFIG/lan-probe-ip") || return 1
     if ! wifiinfo_trial; then
         ap_ready || return 1
         [ -f "$TARGET" ] && [ -s /tmp/hostapd.conf ] && [ -s /tmp/udhcpd.conf ] || return 1
@@ -299,7 +301,7 @@ boot() {
 }
 
 case "${1:-}" in
-    --check) check_sd "${2:-$SD}" ;;
+    --check) check_sd "${2:-$CONFIG}" ;;
     --rollback) rollback ;;
     --dhcp) dhcp_event "${2:-}" ;;
     '') if ! boot; then fallback_wifiinfo; exit 1; fi ;;

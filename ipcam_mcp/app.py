@@ -13,6 +13,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import FileResponse, JSONResponse, StreamingResponse
 
 from tools import ipcam_angles
+from .audio_sender import DEFAULT_L_RUN_MS, DEFAULT_L_START_MS
 from .audio import Audio
 from .mic import Microphone
 from .ptz import ControlError, Controller
@@ -219,7 +220,9 @@ def create_app(settings, *, allowed_hosts=None, mic_noise_profile=None):
     if mic_noise_profile is not None:
         microphones[settings.mic_source].noise_profile = mic_noise_profile
     controller = Controller(state)
-    audio = Audio(state)
+    audio = Audio(state, microphones, settings.mic_source, getattr(settings, "asr_url", None),
+                  l_start_ms=getattr(settings, "speaker_l_start_ms", DEFAULT_L_START_MS),
+                  l_run_ms=getattr(settings, "speaker_l_run_ms", DEFAULT_L_RUN_MS), controller=controller)
     mcp = mcp_app(state, controller, allowed_hosts)
 
     @asynccontextmanager
@@ -247,8 +250,11 @@ def create_app(settings, *, allowed_hosts=None, mic_noise_profile=None):
         return FileResponse(INDEX, headers=NO_STORE)
 
     @app.get("/api/status")
-    async def status():
-        return JSONResponse(state.status(), headers=NO_STORE)
+    async def status(detections: bool = False):
+        data = state.status()
+        if detections:
+            data["detections"] = audio.get_vision().detections() if data["frame"] else None
+        return JSONResponse(data, headers=NO_STORE)
 
     @app.get("/api/mic")
     async def mic_inputs():
